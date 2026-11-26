@@ -227,6 +227,19 @@ public enum PriorityAdvisor {
             )
         }
 
+        // 2b. Unsynced 3P/Claude Upstream Sentinel Notice
+        let unsyncedLabels = quotas.filter(\.isUnsynced).map(\.label)
+        if !unsyncedLabels.isEmpty {
+            alerts.append(
+                PriorityAlert(
+                    id: "unsynced-cli-quota",
+                    severity: "info",
+                    title: "Claude/3P Quota Unsynced From CLI",
+                    detail: "Antigravity CLI returned an uninitialized 1970-01-01 placeholder for \(unsyncedLabels.joined(separator: ", ")). Check Settings → Models and click Calibrate to track Claude manually."
+                )
+            )
+        }
+
         // 3. 5h Burn Velocity Surge
         if window5h.tokensPerMinute >= burnSurgeTokensPerMinuteThreshold {
             let rate = Int(window5h.tokensPerMinute.rounded())

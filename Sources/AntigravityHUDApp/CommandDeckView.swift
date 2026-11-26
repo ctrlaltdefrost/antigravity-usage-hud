@@ -578,21 +578,30 @@ struct CommandDeckView: View {
 
     @ViewBuilder
     private func quotaRingCell(quota: QuotaBucketSnapshot, ringSize: CGFloat, theme: HUDTheme) -> some View {
+        let isUnsynced = quota.isUnsynced
+        let isVerified = quota.isVerifiedQuota
+        let badgeColor: Color = {
+            switch quota.sourceBadge {
+            case "LIVE CLI": return theme.accent
+            case "CALIBRATED": return theme.primary
+            case "UNSYNCED": return theme.warning.opacity(0.88)
+            default: return theme.textSecondary
+            }
+        }()
+
         VStack(spacing: 2) {
             TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
-                let countdown = HUDFormatters.countdown(
-                    resetTime: quota.resetTime,
-                    fallbackSeconds: quota.resetInSeconds,
-                    now: timeline.date
-                )
+                let countdown = isUnsynced
+                    ? "NO DATA"
+                    : "↻ \(HUDFormatters.countdown(resetTime: quota.resetTime, fallbackSeconds: quota.resetInSeconds, now: timeline.date))"
                 OrbitalRingGauge(
-                    progress: quota.remainingFraction,
-                    metricText: HUDFormatters.percent(quota.remainingFraction),
+                    progress: isUnsynced ? 0.0 : quota.remainingFraction,
+                    metricText: isUnsynced ? "--%" : HUDFormatters.percent(quota.remainingFraction),
                     subtitle: compactQuotaLabel(quota.label),
-                    countdownText: "↻ \(countdown)",
+                    countdownText: countdown,
                     theme: theme,
-                    isActive: appState.hasRunningAgents,
-                    isWarning: (quota.sourceBadge == "LIVE CLI" || quota.sourceBadge == "CALIBRATED") && quota.remainingFraction < 0.25,
+                    isActive: !isUnsynced && appState.hasRunningAgents,
+                    isWarning: isVerified && quota.remainingFraction < 0.25,
                     size: ringSize,
                     showTicks: true
                 )
@@ -601,9 +610,14 @@ struct CommandDeckView: View {
 
             Text(quota.sourceBadge)
                 .font(.system(size: 7.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(quota.sourceBadge == "LIVE CLI" ? theme.accent : theme.textSecondary)
+                .foregroundStyle(badgeColor)
                 .lineLimit(1)
         }
+        .help(
+            isUnsynced
+                ? "Antigravity CLI returned an uninitialized 1970-01-01 placeholder for \(quota.label). Click Calibrate to set manually."
+                : "\(quota.label): \(HUDFormatters.percent(quota.remainingFraction)) remaining (\(quota.sourceBadge))"
+        )
     }
 
     private func compactQuotaLabel(_ raw: String) -> String {

@@ -82,6 +82,7 @@ final class TranscriptParsingTests: XCTestCase {
     // MARK: - Incremental Byte-Offset Tailing
 
     func testIncrementalByteOffsetTailing() throws {
+        let fixedNow = TimestampParser.parse("2026-11-15T20:00:00Z")!
         let reader = TranscriptReader(brainRoots: [], maxFileAgeDays: 30)
         let filePath = tempDirectory.appendingPathComponent("transcript.jsonl").path
 
@@ -92,7 +93,7 @@ final class TranscriptParsingTests: XCTestCase {
         try line1.write(toFile: filePath, atomically: true, encoding: .utf8)
 
         // First read: reads line 1
-        let turns1 = reader.readTranscriptFile(at: filePath, conversationId: "conv-1", source: "Desktop")
+        let turns1 = reader.readTranscriptFile(at: filePath, conversationId: "conv-1", source: "Desktop", now: fixedNow)
         XCTAssertEqual(turns1.count, 1)
         XCTAssertEqual(turns1[0].inputTokens, 100)
 
@@ -101,7 +102,7 @@ final class TranscriptParsingTests: XCTestCase {
         XCTAssertGreaterThan(offsetAfter1!, 0)
 
         // Read again without changes: returns cached turns without reading again
-        let turnsNoChange = reader.readTranscriptFile(at: filePath, conversationId: "conv-1", source: "Desktop")
+        let turnsNoChange = reader.readTranscriptFile(at: filePath, conversationId: "conv-1", source: "Desktop", now: fixedNow)
         XCTAssertEqual(turnsNoChange.count, 1)
         XCTAssertEqual(reader.trackedByteOffset(forFileAt: filePath), offsetAfter1)
 
@@ -116,7 +117,7 @@ final class TranscriptParsingTests: XCTestCase {
         try fileHandle.close()
 
         // Second read: only parses new bytes
-        let turns2 = reader.readTranscriptFile(at: filePath, conversationId: "conv-1", source: "Desktop")
+        let turns2 = reader.readTranscriptFile(at: filePath, conversationId: "conv-1", source: "Desktop", now: fixedNow)
         XCTAssertEqual(turns2.count, 2)
         XCTAssertEqual(turns2[1].inputTokens, 200)
 
@@ -127,6 +128,7 @@ final class TranscriptParsingTests: XCTestCase {
     // MARK: - File Growth & Truncation Handling
 
     func testFileTruncationResetsOffset() throws {
+        let fixedNow = TimestampParser.parse("2026-11-15T20:00:00Z")!
         let reader = TranscriptReader(brainRoots: [], maxFileAgeDays: 30)
         let filePath = tempDirectory.appendingPathComponent("transcript_trunc.jsonl").path
 
@@ -137,7 +139,7 @@ final class TranscriptParsingTests: XCTestCase {
         """
         try bigContent.write(toFile: filePath, atomically: true, encoding: .utf8)
 
-        let turnsInitial = reader.readTranscriptFile(at: filePath, conversationId: "conv-trunc", source: "Desktop")
+        let turnsInitial = reader.readTranscriptFile(at: filePath, conversationId: "conv-trunc", source: "Desktop", now: fixedNow)
         XCTAssertEqual(turnsInitial.count, 2)
         let initialOffset = reader.trackedByteOffset(forFileAt: filePath)!
         XCTAssertGreaterThan(initialOffset, 0)
@@ -150,7 +152,7 @@ final class TranscriptParsingTests: XCTestCase {
         try truncatedContent.write(toFile: filePath, atomically: true, encoding: .utf8)
 
         // Read again: should detect fileSize < byteOffset, reset offset to 0, and parse the new line
-        let turnsAfterTrunc = reader.readTranscriptFile(at: filePath, conversationId: "conv-trunc", source: "Desktop")
+        let turnsAfterTrunc = reader.readTranscriptFile(at: filePath, conversationId: "conv-trunc", source: "Desktop", now: fixedNow)
         XCTAssertEqual(turnsAfterTrunc.count, 1)
         XCTAssertEqual(turnsAfterTrunc[0].inputTokens, 50)
         XCTAssertEqual(turnsAfterTrunc[0].outputTokens, 10)

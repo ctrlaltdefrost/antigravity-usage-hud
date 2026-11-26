@@ -148,8 +148,16 @@ public struct QuotaBucketSnapshot: Sendable, Codable, Equatable, Identifiable {
     public var remainingFraction: Double // 0..1
     public var resetTime: Date?
     public var resetInSeconds: TimeInterval?
-    public var sourceBadge: String // "LIVE CLI" | "CALIBRATED"
+    public var sourceBadge: String // "LIVE CLI" | "CALIBRATED" | "PACE EST." | "UNSYNCED"
     public var lastUpdated: Date
+
+    public var isUnsynced: Bool {
+        sourceBadge == "UNSYNCED"
+    }
+
+    public var isVerifiedQuota: Bool {
+        sourceBadge == "LIVE CLI" || sourceBadge == "CALIBRATED"
+    }
 
     public init(
         id: String,

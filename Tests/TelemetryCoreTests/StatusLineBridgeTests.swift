@@ -175,6 +175,81 @@ final class StatusLineBridgeTests: XCTestCase {
         XCTAssertEqual(payload?.quotas.count, 1)
     }
 
+    func testEpochSentinelOn3PBucketsMarkedUnsyncedInsteadOf100Percent() {
+        let json = """
+        {
+            "plan_tier": "Google AI Ultra",
+            "agent_state": "initializing",
+            "quota": {
+                "3p-5h": {
+                    "remaining_fraction": 1,
+                    "reset_time": "1970-01-01T00:00:00Z",
+                    "reset_in_seconds": 0
+                },
+                "3p-weekly": {
+                    "remaining_fraction": 1,
+                    "reset_time": "1970-01-01T00:00:00Z",
+                    "reset_in_seconds": 0
+                },
+                "gemini-5h": {
+                    "remaining_fraction": 0.95,
+                    "reset_time": "2026-11-26T23:00:50Z",
+                    "reset_in_seconds": 14400
+                }
+            }
+        }
+        """
+
+        let now = TimestampParser.parse("2026-11-26T19:00:50Z")!
+        let payload = StatusLineBridge.parseStatusLineJSON(json, fileModifiedAt: now, now: now)
+        XCTAssertNotNil(payload)
+        XCTAssertEqual(payload?.quotas.count, 3)
+
+        let gemini5h = payload?.quotas.first { $0.id == "gemini-5h" }
+        XCTAssertEqual(gemini5h?.sourceBadge, "LIVE CLI")
+        XCTAssertEqual(gemini5h?.remainingFraction, 0.95)
+        XCTAssertFalse(gemini5h?.isUnsynced ?? true)
+
+        let claude5h = payload?.quotas.first { $0.id == "3p-5h" }
+        XCTAssertEqual(claude5h?.sourceBadge, "UNSYNCED")
+        XCTAssertTrue(claude5h?.isUnsynced ?? false)
+        XCTAssertNil(claude5h?.resetTime)
+        XCTAssertNil(claude5h?.resetInSeconds)
+
+        let claudeWk = payload?.quotas.first { $0.id == "3p-weekly" }
+        XCTAssertEqual(claudeWk?.sourceBadge, "UNSYNCED")
+        XCTAssertTrue(claudeWk?.isUnsynced ?? false)
+    }
+
+    func testOmittedRemainingFractionWithValidResetParsesAsZeroExhausted() {
+        let json = """
+        {
+            "agent_state": "idle",
+            "quota": {
+                "3p-5h": {
+                    "reset_time": "2026-11-26T23:49:56Z",
+                    "reset_in_seconds": 14400
+                },
+                "3p-weekly": {
+                    "remaining_fraction": 0.40,
+                    "reset_time": "2026-12-03T00:00:00Z",
+                    "reset_in_seconds": 400000
+                }
+            }
+        }
+        """
+
+        let now = TimestampParser.parse("2026-11-26T19:49:56Z")!
+        let payload = StatusLineBridge.parseStatusLineJSON(json, fileModifiedAt: now, now: now)
+        XCTAssertNotNil(payload)
+
+        let claude5h = payload?.quotas.first { $0.id == "3p-5h" }
+        XCTAssertNotNil(claude5h, "Exhausted 0% bucket with omitempty remaining_fraction must NOT be dropped")
+        XCTAssertEqual(claude5h?.sourceBadge, "LIVE CLI")
+        XCTAssertEqual(claude5h?.remainingFraction, 0.0)
+        XCTAssertEqual(claude5h?.resetInSeconds ?? 0, 14400, accuracy: 1.0)
+    }
+
     // MARK: - settings.json Hook Install & Uninstall (Isolated Temp Directory)
 
     func testHookInstallPreservesUnrelatedSettingsKeys() throws {

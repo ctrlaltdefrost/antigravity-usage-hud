@@ -109,4 +109,76 @@ final class TelemetryEngineTests: XCTestCase {
         XCTAssertNil(quota?.resetTime, "With zero turns in 5h, resetTime should be nil (READY)")
         XCTAssertNil(quota?.resetInSeconds, "With zero turns in 5h, resetInSeconds should be nil (READY)")
     }
+
+    func testCalibratedClaudeOverridesUnsyncedSentinelButYieldsToLiveCLI() throws {
+        let snapshotURL = tempDirectory.appendingPathComponent("statusline_snapshot.json")
+        let unsyncedJSON = """
+        {
+            "plan_tier": "Google AI Ultra",
+            "agent_state": "initializing",
+            "quota": {
+                "gemini-5h": {
+                    "remaining_fraction": 0.96,
+                    "reset_time": "2026-11-26T23:00:50Z",
+                    "reset_in_seconds": 14400
+                },
+                "3p-5h": {
+                    "remaining_fraction": 1,
+                    "reset_time": "1970-01-01T00:00:00Z",
+                    "reset_in_seconds": 0
+                }
+            }
+        }
+        """
+        try unsyncedJSON.write(to: snapshotURL, atomically: true, encoding: .utf8)
+
+        let engine = TelemetryEngine(
+            summaryReader: SQLiteSummaryReader(databaseSources: []),
+            transcriptReader: TranscriptReader(brainRoots: [], maxFileAgeDays: 30),
+            statusLineBridge: StatusLineBridge(snapshotPath: snapshotURL.path, settingsPath: "/dev/null/none"),
+            userDefaults: userDefaults,
+            autoRefreshOnInit: false
+        )
+
+        let baseNow = TimestampParser.parse("2026-11-26T19:00:50Z")!
+        engine.refreshNow(now: baseNow)
+
+        let initialClaude = engine.snapshot.quotas.first { $0.id == "3p-5h" }
+        XCTAssertEqual(initialClaude?.sourceBadge, "UNSYNCED")
+        XCTAssertTrue(engine.snapshot.alerts.contains { $0.id == "unsynced-cli-quota" })
+
+        // User manually calibrates Claude to 0% remaining for 3 hours
+        engine.setCalibratedQuota(id: "3p-5h", label: "Claude/3P 5h", remainingFraction: 0.0, resetHours: 3.0)
+
+        let calibratedClaude = engine.snapshot.quotas.first { $0.id == "3p-5h" }
+        XCTAssertEqual(calibratedClaude?.sourceBadge, "CALIBRATED")
+        XCTAssertEqual(calibratedClaude?.remainingFraction, 0.0)
+        XCTAssertTrue(engine.snapshot.alerts.contains { $0.id == "low-quota-3p-5h" && $0.severity == "critical" })
+        XCTAssertFalse(engine.snapshot.alerts.contains { $0.id == "unsynced-cli-quota" })
+
+        // If upstream CLI later recovers and sends real non-1970 3p-5h data, LIVE CLI wins automatically
+        let liveJSON = """
+        {
+            "agent_state": "idle",
+            "quota": {
+                "gemini-5h": {
+                    "remaining_fraction": 0.96,
+                    "reset_time": "2026-11-26T23:00:50Z",
+                    "reset_in_seconds": 14400
+                },
+                "3p-5h": {
+                    "remaining_fraction": 0.55,
+                    "reset_time": "2026-11-26T23:49:56Z",
+                    "reset_in_seconds": 17346
+                }
+            }
+        }
+        """
+        try liveJSON.write(to: snapshotURL, atomically: true, encoding: .utf8)
+        engine.refreshNow(now: baseNow)
+
+        let recoveredClaude = engine.snapshot.quotas.first { $0.id == "3p-5h" }
+        XCTAssertEqual(recoveredClaude?.sourceBadge, "LIVE CLI")
+        XCTAssertEqual(recoveredClaude?.remainingFraction, 0.55)
+    }
 }

@@ -222,20 +222,48 @@ public final class StatusLineBridge: @unchecked Sendable {
         fileModifiedAt: Date,
         now: Date
     ) -> QuotaBucketSnapshot? {
-        guard let rem = doubleValue(dict["remaining_fraction"]) ?? doubleValue(dict["remainingFraction"]) else {
-            return nil
-        }
-
-        let label = (dict["label"] as? String) ?? (dict["display_name"] as? String) ?? defaultLabel
-
         var resetTime: Date?
+        var hasEpochSentinelReset = false
         if let resetStr = (dict["reset_time"] as? String) ?? (dict["resetTime"] as? String) {
             resetTime = TimestampParser.parse(resetStr)
         } else if let resetEpoch = doubleValue(dict["reset_time"]) {
             resetTime = Date(timeIntervalSince1970: resetEpoch)
         }
 
+        if let rt = resetTime, rt <= Date(timeIntervalSince1970: 86_400) {
+            hasEpochSentinelReset = true
+        }
+
         var resetInSeconds = doubleValue(dict["reset_in_seconds"]) ?? doubleValue(dict["resetInSeconds"])
+        let hasValidFutureReset = (resetTime != nil && !hasEpochSentinelReset) || ((resetInSeconds ?? 0) > 0)
+
+        // Go's encoding/json omitempty drops remaining_fraction when a bucket hits 0.0 (exhausted).
+        // If a valid active reset window is present without remaining_fraction, treat remaining as 0.0.
+        let rem: Double
+        if let parsedRem = doubleValue(dict["remaining_fraction"]) ?? doubleValue(dict["remainingFraction"]) {
+            rem = parsedRem
+        } else if hasValidFutureReset {
+            rem = 0.0
+        } else {
+            return nil
+        }
+
+        // Antigravity CLI 1.5.17+ emits remaining_fraction=1 with 1970-01-01T00:00:00Z and
+        // reset_in_seconds=0 when 3P/Claude quota is uninitialized or desynced. Never report that
+        // sentinel placeholder as a verified 100% LIVE CLI quota.
+        if hasEpochSentinelReset && (resetInSeconds ?? 0) <= 0 && rem >= 0.999 {
+            return QuotaBucketSnapshot(
+                id: id,
+                label: (dict["label"] as? String) ?? (dict["display_name"] as? String) ?? defaultLabel,
+                remainingFraction: 0.0,
+                resetTime: nil,
+                resetInSeconds: nil,
+                sourceBadge: "UNSYNCED",
+                lastUpdated: fileModifiedAt
+            )
+        }
+
+        let label = (dict["label"] as? String) ?? (dict["display_name"] as? String) ?? defaultLabel
 
         if resetTime == nil, let resetInSeconds {
             resetTime = fileModifiedAt.addingTimeInterval(resetInSeconds)

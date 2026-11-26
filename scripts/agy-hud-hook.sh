@@ -1,10 +1,22 @@
 #!/usr/bin/env bash
+# _hud_hook_v2
 set -euo pipefail
 
 HUD_DIR="${AGY_HUD_DIR:-$HOME/.gemini/antigravity-hud}"
 SNAPSHOT_PATH="${AGY_HUD_SNAPSHOT_PATH:-$HUD_DIR/statusline_snapshot.json}"
 
 mkdir -p "$HUD_DIR"
+
+TMP_FILE=""
+cleanup_tmp() {
+    if [ -n "${TMP_FILE:-}" ] && [ -f "$TMP_FILE" ]; then
+        rm -f "$TMP_FILE"
+    fi
+}
+trap cleanup_tmp EXIT
+
+# Clean up any leftover temp files older than 1 minute from killed runs
+find "$HUD_DIR" -maxdepth 1 -name 'statusline_snapshot.??????' -mmin +1 -delete 2>/dev/null || true
 
 INPUT_JSON="$(cat || true)"
 
@@ -26,8 +38,31 @@ except Exception:
 
 data.pop("email", None)
 
+def bucket_has_data(v):
+    if not isinstance(v, dict):
+        return False
+    if v.get("remaining_fraction") is not None or v.get("remainingFraction") is not None:
+        return True
+    rt = v.get("reset_time") or v.get("resetTime")
+    if isinstance(rt, str) and rt and not rt.startswith("1970-"):
+        return True
+    ris = v.get("reset_in_seconds") or v.get("resetInSeconds")
+    try:
+        return float(ris) > 0
+    except Exception:
+        return False
+
 q = data.get("quota")
-has_non_empty_quota = isinstance(q, (dict, list)) and len(q) > 0
+has_non_empty_quota = False
+if isinstance(q, dict):
+    if bucket_has_data(q):
+        has_non_empty_quota = True
+    elif isinstance(q.get("buckets"), list) and len(q["buckets"]) > 0:
+        has_non_empty_quota = True
+    else:
+        has_non_empty_quota = any(bucket_has_data(v) for v in q.values())
+elif isinstance(q, list):
+    has_non_empty_quota = len(q) > 0
 
 if has_non_empty_quota:
     data["_has_live_quota"] = True
@@ -54,6 +89,7 @@ PY
         printf '%s\n' "$INPUT_JSON" > "$TMP_FILE"
     fi
     mv -f "$TMP_FILE" "$SNAPSHOT_PATH"
+    TMP_FILE=""
 fi
 
 if command -v python3 >/dev/null 2>&1 && [ -n "$INPUT_JSON" ]; then

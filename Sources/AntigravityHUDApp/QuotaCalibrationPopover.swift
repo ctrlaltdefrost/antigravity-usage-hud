@@ -6,20 +6,30 @@ struct QuotaCalibrationPopover: View {
     @ObservedObject var appState: HUDAppState
     @Environment(\.dismiss) private var dismiss
 
-    @State private var frontierPercent: Double = 85
-    @State private var frontierResetHours: Double = 4.5
-    @State private var flashPercent: Double = 95
-    @State private var flashResetHours: Double = 5.0
+    @State private var primaryPercent: Double = 85
+    @State private var primaryResetHours: Double = 4.5
+    @State private var secondaryPercent: Double = 95
+    @State private var secondaryResetHours: Double = 5.0
     @State private var didSeedFromState = false
+
+    private var hasClaudeBuckets: Bool {
+        appState.snapshot.quotas.contains { $0.id.lowercased().hasPrefix("3p-") }
+            || appState.engine.calibratedQuotas.contains { $0.id.lowercased().hasPrefix("3p-") }
+    }
 
     var body: some View {
         let theme = appState.theme
+        let calibratingClaude = hasClaudeBuckets
+        let primaryTitle = calibratingClaude ? "CLAUDE / 3P 5H POOL" : "FRONTIER / PRO POOL"
+        let secondaryTitle = calibratingClaude ? "CLAUDE / 3P WEEKLY" : "FLASH / FAST POOL"
+        let secondaryMaxHours: Double = calibratingClaude ? 168.0 : 24.0
+        let secondaryStep: Double = calibratingClaude ? 1.0 : (1.0 / 12.0)
 
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Image(systemName: "slider.horizontal.3")
                     .foregroundStyle(theme.primary)
-                Text("CALIBRATE QUOTA RINGS")
+                Text(calibratingClaude ? "CALIBRATE CLAUDE / 3P RINGS" : "CALIBRATE QUOTA RINGS")
                     .font(.system(size: 11.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(theme.textPrimary)
                 Spacer()
@@ -32,27 +42,35 @@ struct QuotaCalibrationPopover: View {
                 .buttonStyle(.plain)
             }
 
-            Text("Match the bars in Antigravity Settings → Models, or enable the Live CLI Hook for automatic exact quota telemetry.")
-                .font(.system(size: 11))
-                .foregroundStyle(theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                calibratingClaude
+                    ? "Antigravity CLI doesn't always refresh 3P/Claude quotas live. Match Antigravity Settings → Models here (down to 0% if exhausted)."
+                    : "Match the bars in Antigravity Settings → Models, or enable the Live CLI Hook for automatic exact quota telemetry."
+            )
+            .font(.system(size: 11))
+            .foregroundStyle(theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
 
             Divider().overlay(theme.primary.opacity(0.2))
 
-            // Frontier Pool Calibration
+            // Primary Pool Calibration (Claude/3P 5h or Frontier)
             calibrationBlock(
-                title: "FRONTIER / PRO POOL",
-                percent: $frontierPercent,
-                resetHours: $frontierResetHours,
+                title: primaryTitle,
+                percent: $primaryPercent,
+                resetHours: $primaryResetHours,
+                maxHours: calibratingClaude ? 5.0 : 24.0,
+                stepHours: 1.0 / 12.0,
                 accent: theme.primary,
                 theme: theme
             )
 
-            // Flash Pool Calibration
+            // Secondary Pool Calibration (Claude/3P Weekly or Flash)
             calibrationBlock(
-                title: "FLASH / FAST POOL",
-                percent: $flashPercent,
-                resetHours: $flashResetHours,
+                title: secondaryTitle,
+                percent: $secondaryPercent,
+                resetHours: $secondaryResetHours,
+                maxHours: secondaryMaxHours,
+                stepHours: secondaryStep,
                 accent: theme.accent,
                 theme: theme
             )
@@ -89,18 +107,33 @@ struct QuotaCalibrationPopover: View {
                 .buttonStyle(.plain)
 
                 Button {
-                    appState.engine.setCalibratedQuota(
-                        id: "frontier-pool",
-                        label: "Frontier 5h",
-                        remainingFraction: frontierPercent / 100.0,
-                        resetHours: frontierResetHours
-                    )
-                    appState.engine.setCalibratedQuota(
-                        id: "flash-pool",
-                        label: "Flash 5h",
-                        remainingFraction: flashPercent / 100.0,
-                        resetHours: flashResetHours
-                    )
+                    if calibratingClaude {
+                        appState.engine.setCalibratedQuota(
+                            id: "3p-5h",
+                            label: "Claude/3P 5h",
+                            remainingFraction: primaryPercent / 100.0,
+                            resetHours: primaryResetHours
+                        )
+                        appState.engine.setCalibratedQuota(
+                            id: "3p-weekly",
+                            label: "Claude/3P Wk",
+                            remainingFraction: secondaryPercent / 100.0,
+                            resetHours: secondaryResetHours
+                        )
+                    } else {
+                        appState.engine.setCalibratedQuota(
+                            id: "frontier-pool",
+                            label: "Frontier 5h",
+                            remainingFraction: primaryPercent / 100.0,
+                            resetHours: primaryResetHours
+                        )
+                        appState.engine.setCalibratedQuota(
+                            id: "flash-pool",
+                            label: "Flash 5h",
+                            remainingFraction: secondaryPercent / 100.0,
+                            resetHours: secondaryResetHours
+                        )
+                    }
                     TelemetryAudio.shared.playPinSound()
                     appState.showToast(icon: "dial.high.fill", message: "QUOTA RINGS CALIBRATED")
                     dismiss()
@@ -122,17 +155,32 @@ struct QuotaCalibrationPopover: View {
         .onAppear {
             guard !didSeedFromState else { return }
             didSeedFromState = true
-            let source = appState.engine.calibratedQuotas.isEmpty ? appState.snapshot.quotas : appState.engine.calibratedQuotas
-            if let frontier = source.first(where: { $0.id == "frontier-pool" }) ?? source.first {
-                frontierPercent = (frontier.remainingFraction * 100.0).rounded()
-                if let secs = frontier.resetInSeconds {
-                    frontierResetHours = Self.snappedResetHours(fromSeconds: secs)
+            if hasClaudeBuckets {
+                let c5h = appState.engine.calibratedQuotas.first { $0.id == "3p-5h" }
+                    ?? appState.snapshot.quotas.first { $0.id == "3p-5h" }
+                if let c5h {
+                    primaryPercent = c5h.isUnsynced ? 0 : (c5h.remainingFraction * 100.0).rounded()
+                    primaryResetHours = c5h.resetInSeconds.map { Self.snappedResetHours(fromSeconds: $0, maxHours: 5.0) } ?? 5.0
                 }
-            }
-            if let flash = source.first(where: { $0.id == "flash-pool" }) ?? source.dropFirst().first {
-                flashPercent = (flash.remainingFraction * 100.0).rounded()
-                if let secs = flash.resetInSeconds {
-                    flashResetHours = Self.snappedResetHours(fromSeconds: secs)
+                let cWk = appState.engine.calibratedQuotas.first { $0.id == "3p-weekly" }
+                    ?? appState.snapshot.quotas.first { $0.id == "3p-weekly" }
+                if let cWk {
+                    secondaryPercent = cWk.isUnsynced ? 0 : (cWk.remainingFraction * 100.0).rounded()
+                    secondaryResetHours = cWk.resetInSeconds.map { Self.snappedResetHours(fromSeconds: $0, maxHours: 168.0, step: 1.0) } ?? 168.0
+                }
+            } else {
+                let source = appState.engine.calibratedQuotas.isEmpty ? appState.snapshot.quotas : appState.engine.calibratedQuotas
+                if let frontier = source.first(where: { $0.id == "frontier-pool" }) ?? source.first {
+                    primaryPercent = (frontier.remainingFraction * 100.0).rounded()
+                    if let secs = frontier.resetInSeconds {
+                        primaryResetHours = Self.snappedResetHours(fromSeconds: secs)
+                    }
+                }
+                if let flash = source.first(where: { $0.id == "flash-pool" }) ?? source.dropFirst().first {
+                    secondaryPercent = (flash.remainingFraction * 100.0).rounded()
+                    if let secs = flash.resetInSeconds {
+                        secondaryResetHours = Self.snappedResetHours(fromSeconds: secs)
+                    }
                 }
             }
         }
@@ -145,10 +193,13 @@ struct QuotaCalibrationPopover: View {
         return formatter
     }()
 
-    private static func snappedResetHours(fromSeconds secs: TimeInterval) -> Double {
-        let minStep = 1.0 / 12.0
-        let rawHours = min(max(secs / 3600.0, minStep), 24.0)
-        return min(max((rawHours * 12.0).rounded() / 12.0, minStep), 24.0)
+    private static func snappedResetHours(
+        fromSeconds secs: TimeInterval,
+        maxHours: Double = 24.0,
+        step: Double = 1.0 / 12.0
+    ) -> Double {
+        let rawHours = min(max(secs / 3600.0, step), maxHours)
+        return min(max((rawHours / step).rounded() * step, step), maxHours)
     }
 
     @ViewBuilder
@@ -156,6 +207,8 @@ struct QuotaCalibrationPopover: View {
         title: String,
         percent: Binding<Double>,
         resetHours: Binding<Double>,
+        maxHours: Double,
+        stepHours: Double,
         accent: Color,
         theme: HUDTheme
     ) -> some View {
@@ -171,7 +224,7 @@ struct QuotaCalibrationPopover: View {
                     .foregroundStyle(accent)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text("\(Int(percent.wrappedValue.rounded()))% · \(durationText) (Resets \(resetClockText))")
+                Text("\(Int(percent.wrappedValue.rounded()))% · \(durationText) (\(resetHours.wrappedValue > 24 ? "Resets in \(durationText)" : "Resets \(resetClockText)"))")
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(theme.textPrimary)
@@ -192,7 +245,7 @@ struct QuotaCalibrationPopover: View {
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                     .foregroundStyle(theme.textSecondary)
                     .frame(width: 28, alignment: .leading)
-                Slider(value: resetHours, in: (1.0 / 12.0)...24.0, step: 1.0 / 12.0)
+                Slider(value: resetHours, in: stepHours...maxHours, step: stepHours)
                     .tint(theme.secondary)
             }
         }

@@ -199,18 +199,23 @@ final class HUDAppState: ObservableObject {
         !runningAgents.isEmpty
     }
 
+    private var activeQuotaCandidates: [QuotaBucketSnapshot] {
+        let verified = snapshot.quotas.filter { !$0.isUnsynced }
+        return verified.isEmpty ? snapshot.quotas : verified
+    }
+
     var lowestQuota: QuotaBucketSnapshot? {
-        snapshot.quotas.min(by: { $0.remainingFraction < $1.remainingFraction })
+        activeQuotaCandidates.min(by: { $0.remainingFraction < $1.remainingFraction })
     }
 
     var lowest5hQuota: QuotaBucketSnapshot? {
-        snapshot.quotas
+        activeQuotaCandidates
             .filter { $0.id.localizedCaseInsensitiveContains("5h") || $0.label.localizedCaseInsensitiveContains("5h") }
             .min(by: { $0.remainingFraction < $1.remainingFraction })
     }
 
     var lowestWeeklyQuota: QuotaBucketSnapshot? {
-        snapshot.quotas
+        activeQuotaCandidates
             .filter {
                 $0.id.localizedCaseInsensitiveContains("weekly")
                     || $0.label.localizedCaseInsensitiveContains("wk")
@@ -441,7 +446,7 @@ final class HUDAppState: ObservableObject {
         let fm = FileManager.default
         if fm.isExecutableFile(atPath: targetPath),
            let existing = try? String(contentsOfFile: targetPath, encoding: .utf8),
-           existing.contains("_has_live_quota") {
+           existing.contains("_hud_hook_v2") {
             return
         }
 
@@ -460,12 +465,23 @@ final class HUDAppState: ObservableObject {
 
     private static let embeddedHookScript = """
     #!/usr/bin/env bash
+    # _hud_hook_v2
     set -euo pipefail
 
     HUD_DIR="${AGY_HUD_DIR:-$HOME/.gemini/antigravity-hud}"
     SNAPSHOT_PATH="${AGY_HUD_SNAPSHOT_PATH:-$HUD_DIR/statusline_snapshot.json}"
 
     mkdir -p "$HUD_DIR"
+
+    TMP_FILE=""
+    cleanup_tmp() {
+        if [ -n "${TMP_FILE:-}" ] && [ -f "$TMP_FILE" ]; then
+            rm -f "$TMP_FILE"
+        fi
+    }
+    trap cleanup_tmp EXIT
+
+    find "$HUD_DIR" -maxdepth 1 -name 'statusline_snapshot.??????' -mmin +1 -delete 2>/dev/null || true
 
     INPUT_JSON="$(cat || true)"
 
@@ -487,8 +503,31 @@ final class HUDAppState: ObservableObject {
 
     data.pop("email", None)
 
+    def bucket_has_data(v):
+        if not isinstance(v, dict):
+            return False
+        if v.get("remaining_fraction") is not None or v.get("remainingFraction") is not None:
+            return True
+        rt = v.get("reset_time") or v.get("resetTime")
+        if isinstance(rt, str) and rt and not rt.startswith("1970-"):
+            return True
+        ris = v.get("reset_in_seconds") or v.get("resetInSeconds")
+        try:
+            return float(ris) > 0
+        except Exception:
+            return False
+
     q = data.get("quota")
-    has_non_empty_quota = isinstance(q, (dict, list)) and len(q) > 0
+    has_non_empty_quota = False
+    if isinstance(q, dict):
+        if bucket_has_data(q):
+            has_non_empty_quota = True
+        elif isinstance(q.get("buckets"), list) and len(q["buckets"]) > 0:
+            has_non_empty_quota = True
+        else:
+            has_non_empty_quota = any(bucket_has_data(v) for v in q.values())
+    elif isinstance(q, list):
+        has_non_empty_quota = len(q) > 0
 
     if has_non_empty_quota:
         data["_has_live_quota"] = True
@@ -515,6 +554,7 @@ final class HUDAppState: ObservableObject {
             printf '%s\\n' "$INPUT_JSON" > "$TMP_FILE"
         fi
         mv -f "$TMP_FILE" "$SNAPSHOT_PATH"
+        TMP_FILE=""
     fi
 
     if command -v python3 >/dev/null 2>&1 && [ -n "$INPUT_JSON" ]; then

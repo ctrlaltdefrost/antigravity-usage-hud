@@ -8,9 +8,10 @@ struct CompactHUDView: View {
     var body: some View {
         let theme = appState.theme
         let lowestQuota = appState.lowestQuota
-        let ringProgress = lowestQuota?.remainingFraction ?? max(0.15, 1.0 - min(Double(appState.snapshot.window5h.totalTokens) / 25_000_000.0, 0.85))
-        let ringMetric = HUDFormatters.percent(ringProgress)
-        let isLowQuota = (lowestQuota?.sourceBadge == "LIVE CLI" || lowestQuota?.sourceBadge == "CALIBRATED") && ringProgress < 0.25
+        let isUnsynced = lowestQuota?.isUnsynced == true
+        let ringProgress = isUnsynced ? 0.0 : (lowestQuota?.remainingFraction ?? max(0.15, 1.0 - min(Double(appState.snapshot.window5h.totalTokens) / 25_000_000.0, 0.85)))
+        let ringMetric = isUnsynced ? "--%" : HUDFormatters.percent(ringProgress)
+        let isLowQuota = (lowestQuota?.isVerifiedQuota == true) && ringProgress < 0.25
 
         HStack(spacing: 10) {
             // Mini Orbital Gauge

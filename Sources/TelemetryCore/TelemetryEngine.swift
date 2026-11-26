@@ -260,9 +260,6 @@ public final class TelemetryEngine: ObservableObject {
         }
 
         for calibrated in calibratedQuotas {
-            if result.contains(where: { $0.id == calibrated.id }) {
-                continue
-            }
             var adjusted = calibrated
             if let resetTime = calibrated.resetTime {
                 let remainingSecs = resetTime.timeIntervalSince(now)
@@ -273,7 +270,24 @@ public final class TelemetryEngine: ObservableObject {
                     adjusted.resetInSeconds = remainingSecs
                 }
             }
-            result.append(adjusted)
+
+            if let existingIdx = result.firstIndex(where: { $0.id == calibrated.id }) {
+                // Allow manual calibration to override UNSYNCED upstream placeholders,
+                // while verified LIVE CLI data still takes precedence automatically.
+                if result[existingIdx].sourceBadge == "LIVE CLI" {
+                    continue
+                }
+                result[existingIdx] = adjusted
+            } else {
+                result.append(adjusted)
+            }
+        }
+
+        result.sort { lhs, rhs in
+            let pL = StatusLineBridge.priorityRank(forBucketId: lhs.id)
+            let pR = StatusLineBridge.priorityRank(forBucketId: rhs.id)
+            if pL != pR { return pL < pR }
+            return lhs.id < rhs.id
         }
 
         if result.isEmpty {
